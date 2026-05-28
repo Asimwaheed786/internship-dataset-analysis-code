@@ -4,6 +4,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy.signal import welch
 from statsmodels.tsa.seasonal import STL
+from statsmodels.tsa.stattools import acf
+
 
 
 
@@ -397,3 +399,86 @@ def plot_stl_decomposition(processed_path, site, sensor_choice, param_config):
     print("Start:", ts_df.index.min())
     print("End:", ts_df.index.max())
     print("Total days:", ts_df.index.normalize().nunique())
+
+
+def plot_acf_analysis(processed_path, site, sensor_choice, param_config, max_lags=72):
+    name = param_config["name"]
+    column = param_config["column"]
+    valid_column = param_config.get("valid_column")
+
+    site_path = processed_path / site
+    all_sensor_files = sorted(site_path.glob(f"*/*{sensor_choice}"))
+
+    all_data = []
+
+    for file in all_sensor_files:
+        temp_df = pd.read_csv(file, low_memory=False)
+
+        if column not in temp_df.columns:
+            continue
+
+        temp_df["ts"] = pd.to_datetime(temp_df["ts"], errors="coerce")
+        temp_df = temp_df.dropna(subset=["ts"])
+
+        if valid_column and valid_column in temp_df.columns:
+            temp_df = temp_df[temp_df[valid_column] == 1]
+
+        temp_df = temp_df[["ts", column]].dropna()
+        all_data.append(temp_df)
+
+    if not all_data:
+        print(f"No valid data found for ACF analysis of {name}.")
+        return
+
+    combined_df = pd.concat(all_data, ignore_index=True).sort_values("ts")
+
+    hourly_df = (
+        combined_df
+        .set_index("ts")[[column]]
+        .resample("1h")
+        .mean()
+        .interpolate(limit=3)
+        .dropna()
+    )
+
+    values = hourly_df[column].values
+
+    if len(values) < max_lags + 2:
+        print("Not enough hourly data for ACF analysis.")
+        return
+
+    acf_values = acf(values, nlags=max_lags, fft=True)
+
+    significance_threshold = 1.96 / (len(values) ** 0.5)
+
+    below_threshold_lag = None
+    for lag in range(1, len(acf_values)):
+        if abs(acf_values[lag]) < significance_threshold:
+            below_threshold_lag = lag
+            break
+
+    lags = range(len(acf_values))
+
+    plt.figure(figsize=(10, 5))
+    plt.stem(lags, acf_values)
+    plt.axhline(significance_threshold, linestyle="--", label="Significance threshold")
+    plt.axhline(-significance_threshold, linestyle="--")
+    plt.axhline(0, linewidth=1)
+
+    plt.title(f"ACF of {name}\nSite {site} | Sensor {sensor_choice}")
+    plt.xlabel("Lag (hours)")
+    plt.ylabel("Autocorrelation")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+
+    print(f"\nACF result for {name}:")
+    print(f"Data used: {hourly_df.index.min()} to {hourly_df.index.max()}")
+    print(f"Number of hourly samples: {len(values)}")
+    print(f"Significance threshold: ±{significance_threshold:.3f}")
+
+    if below_threshold_lag is not None:
+        print(f"Autocorrelation first drops below threshold at lag: {below_threshold_lag} hours")
+    else:
+        print(f"Autocorrelation remains significant up to {max_lags} hours")

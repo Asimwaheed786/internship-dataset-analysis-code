@@ -3,9 +3,8 @@ from config.parameter_configs import PARAMETERS
 from core.selection import choose_from_list
 from core.data_loader import load_sensor_data, find_peak_low
 from analysis.behavioral import plot_parameter_with_activities, show_activity_table
-from analysis.temporal import plot_diurnal_profile, plot_psd, plot_diurnal_profile_by_building_type, plot_stl_decomposition
+from analysis.temporal import plot_diurnal_profile, plot_psd, plot_diurnal_profile_by_building_type, plot_stl_decomposition, plot_acf_analysis
 from core.annotations import activities_near_event, get_annotations_in_range, load_annotations
-
 
 def run_single_day_analysis(parameter_key="CO2"):
 
@@ -168,6 +167,16 @@ def run_diurnal_profile_by_building_type_analysis(context):
 
 def run_stl_decomposition_analysis(context):
     plot_stl_decomposition(
+        processed_path=context["processed_path"],
+        site=context["site"],
+        sensor_choice=context["sensor_choice"],
+        param_config=context["param_config"]
+    )
+
+
+
+def run_acf_analysis(context):
+    plot_acf_analysis(
         processed_path=context["processed_path"],
         site=context["site"],
         sensor_choice=context["sensor_choice"],
