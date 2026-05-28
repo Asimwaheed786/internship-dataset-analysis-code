@@ -354,7 +354,7 @@ def plot_stl_decomposition(processed_path, site, sensor_choice, param_config):
     )
 
     # Use only first 7 days to keep STL fast and readable
-    ts_df = ts_df.iloc[:7 * 24 * 60]
+    #ts_df = ts_df.iloc[:7 * 24 * 60]
 
     if len(ts_df) < 1440 * 2:
         print("Not enough data for STL decomposition.")
@@ -392,3 +392,8 @@ def plot_stl_decomposition(processed_path, site, sensor_choice, param_config):
         print("Interpretation: moderate repeating pattern.")
     else:
         print("Interpretation: weak seasonality; signal is more random or event-driven.")
+
+    
+    print("Start:", ts_df.index.min())
+    print("End:", ts_df.index.max())
+    print("Total days:", ts_df.index.normalize().nunique())
