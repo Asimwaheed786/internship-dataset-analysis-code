@@ -2,7 +2,7 @@
 import pandas as pd
 import matplotlib.pyplot as plt
 import numpy as np
-from scipy.signal import welch
+from scipy.signal import welch, detrend, find_peaks
 from statsmodels.tsa.seasonal import STL
 from statsmodels.tsa.stattools import acf
 
@@ -666,8 +666,9 @@ def plot_diurnal_profile_by_building_type(processed_path, param_config):
        
 
 
-# PSD (Power Spectral Density)
+'''
 def plot_psd(processed_path, site, sensor_choice, param_config):
+
     name = param_config["name"]
     column = param_config["column"]
     valid_column = param_config.get("valid_column")
@@ -743,6 +744,236 @@ def plot_psd(processed_path, site, sensor_choice, param_config):
         print("Interpretation: clear daily periodicity, likely linked to occupancy cycles.")
     else:
         print("Interpretation: no strong daily periodicity; signal may be more random/event-driven.")
+'''
+
+# PSD (Power Spectral Density)
+def plot_psd(processed_path, site, sensor_choice, param_config):
+    """
+    Compute and plot the Power Spectral Density (PSD) for one representative sensor.
+
+    Scope of this function:
+    - One selected site, for example R1
+    - One selected sensor file, for example 51_Desk1.csv
+    - All available dates where this same sensor file exists
+
+    Example:
+    If sensor_choice = "51_Desk1.csv" and site = "R1",
+    the function loads:
+        R1/2023_05_28/51_Desk1.csv
+        R1/2023_05_29/51_Desk1.csv
+        R1/2023_05_30/51_Desk1.csv
+        ...
+
+    It does NOT combine all sensors of R1.
+    It only analyzes the selected representative sensor over multiple days.
+    """
+
+    # ----------------------------------------------------
+    # 1. Read parameter information from config
+    # ----------------------------------------------------
+    name = param_config["name"]          # Display name, e.g. CO2, PM2.5
+    column = param_config["column"]      # CSV column name for selected variable
+    valid_column = param_config.get("valid_column")  # Optional validity column
+
+    # ----------------------------------------------------
+    # 2. Find all files for the selected sensor across all date folders
+    # ----------------------------------------------------
+    site_path = processed_path / site
+
+    # Example pattern:
+    # R1/*/51_Desk1.csv
+    # This means: all dates inside R1 where 51_Desk1.csv exists
+    all_sensor_files = sorted(site_path.glob(f"*/*{sensor_choice}"))
+
+    all_data = []
+
+    # ----------------------------------------------------
+    # 3. Load and clean each matching sensor file
+    # ----------------------------------------------------
+    for file in all_sensor_files:
+        temp_df = pd.read_csv(file, low_memory=False)
+
+        # Skip files without selected variable or timestamp column
+        if column not in temp_df.columns or "ts" not in temp_df.columns:
+            continue
+
+        # Convert timestamp column to datetime
+        temp_df["ts"] = pd.to_datetime(temp_df["ts"], errors="coerce")
+
+        # Remove invalid timestamps
+        temp_df = temp_df.dropna(subset=["ts"])
+
+        # Apply validity filtering if available
+        # Example: keep only rows where Valid_CO2 == 1
+        if valid_column and valid_column in temp_df.columns:
+            temp_df = temp_df[temp_df[valid_column] == 1]
+
+        # Keep only timestamp and selected variable
+        temp_df = temp_df[["ts", column]].dropna()
+
+        if not temp_df.empty:
+            all_data.append(temp_df)
+
+    # Stop if no data found
+    if not all_data:
+        print(f"No valid data found for PSD of {name}.")
+        return
+
+    # ----------------------------------------------------
+    # 4. Combine all dates into one long time series
+    # ----------------------------------------------------
+    combined_df = pd.concat(all_data, ignore_index=True).sort_values("ts")
+
+    # ----------------------------------------------------
+    # 5. Resample to regular 1-minute intervals
+    # ----------------------------------------------------
+    ts_df = (
+        combined_df
+        .set_index("ts")[[column]]
+        .resample("1min")
+        .mean()
+    )
+
+    # Fill only small gaps up to 5 minutes
+    ts_df[column] = ts_df[column].interpolate(limit=5)
+
+    # Remove remaining missing values
+    ts_df = ts_df.dropna()
+
+    # Convert to NumPy array
+    values = ts_df[column].values
+
+    if len(values) < 100:
+        print(f"Not enough data for PSD of {name}.")
+        return
+
+    # ----------------------------------------------------
+    # 6. Remove mean and linear trend
+    #
+    # This is important because strong long-term trends can dominate
+    # the PSD and create artificial increasing curves.
+    # ----------------------------------------------------
+    values = values - np.mean(values)
+    values = detrend(values)
+
+    # ----------------------------------------------------
+    # 7. Define sampling frequency
+    #
+    # Data is resampled every 1 minute.
+    # Therefore:
+    # 60 samples per hour.
+    #
+    # Unit of frequency becomes cycles/hour.
+    # ----------------------------------------------------
+    fs = 60
+
+    # ----------------------------------------------------
+    # 8. Compute PSD using Welch's method
+    #
+    # Welch divides the signal into segments and averages spectra.
+    # This gives a more stable PSD estimate than a raw FFT.
+    # ----------------------------------------------------
+    frequencies, power = welch(
+        values,
+        fs=fs,
+        nperseg=min(4096, len(values)),
+        scaling="density"
+    )
+
+    # ----------------------------------------------------
+    # 9. Remove zero frequency
+    #
+    # Zero frequency represents the constant/DC component.
+    # It is not useful for periodicity analysis.
+    # ----------------------------------------------------
+    nonzero = frequencies > 0
+    frequencies = frequencies[nonzero]
+    power = power[nonzero]
+
+    # ----------------------------------------------------
+    # 10. Select professor-requested frequency band
+    #
+    # 0.03 to 0.5 cycles/hour
+    #
+    # 0.03 cycles/hour ≈ 33.3-hour period
+    # 0.5 cycles/hour = 2-hour period
+    #
+    # This keeps daily and sub-daily periodic behavior.
+    # ----------------------------------------------------
+    freq_mask = (frequencies >= 0.03) & (frequencies <= 0.5)
+
+    freq_band = frequencies[freq_mask]
+    power_band = power[freq_mask]
+
+    if len(freq_band) == 0:
+        print(f"No frequencies found in target range for {name}.")
+        return
+
+    # ----------------------------------------------------
+    # 11. Find true dominant peak
+    #
+    # Important:
+    # We find the peak in frequency space first.
+    # Only after finding the frequency peak,
+    # we convert frequency to period.
+    # ----------------------------------------------------
+    peaks, _ = find_peaks(power_band)
+
+    if len(peaks) > 0:
+        dominant_peak = peaks[np.argmax(power_band[peaks])]
+    else:
+        dominant_peak = np.argmax(power_band)
+
+    dominant_frequency = freq_band[dominant_peak]
+    dominant_period_hours = 1 / dominant_frequency
+
+    # ----------------------------------------------------
+    # 12. Plot PSD against frequency
+    #
+    # This avoids the misleading monotonic period plot problem.
+    # ----------------------------------------------------
+    plt.figure(figsize=(10, 5))
+
+    plt.plot(
+        freq_band,
+        power_band,
+        linewidth=1.8,
+        label="PSD"
+    )
+
+    plt.scatter(
+        dominant_frequency,
+        power_band[dominant_peak],
+        s=80,
+        label=f"Dominant peak: {dominant_period_hours:.2f} h"
+    )
+
+    plt.xlabel("Frequency (cycles/hour)")
+    plt.ylabel("Power spectral density")
+    plt.title(f"Power Spectral Density of {name}\nSite {site} | Sensor {sensor_choice}")
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+
+    # ----------------------------------------------------
+    # 13. Print numerical result
+    # ----------------------------------------------------
+    print(f"\nPSD result for {name}:")
+    print(f"Data start: {ts_df.index.min()}")
+    print(f"Data end: {ts_df.index.max()}")
+    print(f"Number of samples: {len(values)}")
+    print(f"Dominant frequency: {dominant_frequency:.4f} cycles/hour")
+    print(f"Dominant period: {dominant_period_hours:.2f} hours")
+
+    # ----------------------------------------------------
+    # 14. Simple interpretation
+    # ----------------------------------------------------
+    if 20 <= dominant_period_hours <= 28:
+        print("Interpretation: clear daily periodicity, likely linked to occupancy cycles.")
+    else:
+        print("Interpretation: no clear daily periodicity in the selected frequency range.")
+
 
 
 def plot_stl_decomposition(processed_path, site, sensor_choice, param_config):

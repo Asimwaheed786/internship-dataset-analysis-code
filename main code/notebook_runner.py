@@ -37,9 +37,9 @@ def run_single_day_analysis(parameter_key="CO2"):
     file_path = date_folder / sensor_choice
     '''
 
-    site = "R1"
+    site = "H8"
     date_choice = "2023_05_29"
-    sensor_choice = "51_Desk1.csv"
+    sensor_choice = "81_Kitchen.csv"
     date_folder = processed_path / site / date_choice
 
     file_path = date_folder / sensor_choice
