@@ -38,7 +38,7 @@ def run_single_day_analysis(parameter_key="CO2"):
     '''
 
     site = "R1"
-    date_choice = "2023_05_28"
+    date_choice = "2023_05_29"
     sensor_choice = "51_Desk1.csv"
     date_folder = processed_path / site / date_choice
 

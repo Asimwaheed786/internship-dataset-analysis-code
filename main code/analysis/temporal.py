@@ -8,7 +8,6 @@ from statsmodels.tsa.stattools import acf
 
 
 
-
 # only one sensor one room one site one day group
 def plot_diurnal_profile(processed_path, site, sensor_choice, param_config):
     name = param_config["name"]
@@ -121,7 +120,7 @@ def plot_diurnal_profile(processed_path, site, sensor_choice, param_config):
     plt.tight_layout()
     plt.show()
 
-
+'''
 def plot_diurnal_profile_by_building_type(processed_path, param_config):
     # This function can be implemented similarly to plot_diurnal_profile but with an additional grouping by building type
 
@@ -234,7 +233,438 @@ def plot_diurnal_profile_by_building_type(processed_path, param_config):
     plt.legend()
     plt.tight_layout()
     plt.show()
+'''
+
+
+
+'''
+def plot_diurnal_profile_by_building_type(processed_path, param_config):
+    BUILDING_GROUPS = {
+        "Apartment": [
+            "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"
+        ],
+
+        "Household": [
+            "H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8",
+            "H9", "H10", "H11", "H12", "H13"
+        ],
+
+        "Classroom": [
+            "C1", "C2"
+        ],
+
+        "Food Canteen": [
+            "F1", "F2"
+        ],
+
+        "Research Lab": [
+            "R1", "R2", "R3", "R4", "R5"
+        ]
+    }
+
+    name = param_config["name"]
+    column = param_config["column"]
+    unit = param_config["unit"]
+    valid_column = param_config.get("valid_column")
+
+    plt.figure(figsize=(15, 9))                                        ################
+
+    for building_type, sites in BUILDING_GROUPS.items():
+
+        all_data = []
+
+        for site in sites:
+            site_path = processed_path / site
+
+            if not site_path.exists():
+                continue
+
+            all_files = sorted(site_path.glob("*/*.csv"))
+
+            for file in all_files:
+                temp_df = pd.read_csv(file, low_memory=False)
+
+                if column not in temp_df.columns:
+                    continue
+
+                if "ts" not in temp_df.columns:
+                    continue
+
+                temp_df["ts"] = pd.to_datetime(temp_df["ts"], errors="coerce")
+                temp_df = temp_df.dropna(subset=["ts"])
+
+                if valid_column and valid_column in temp_df.columns:
+                    temp_df = temp_df[temp_df[valid_column] == 1]
+
+                temp_df = temp_df[["ts", column]].dropna()
+
+                if temp_df.empty:
+                    continue
+
+                # Add grouping information
+                temp_df["building_type"] = building_type
+                temp_df["site"] = site
+
+                # Sensor name from CSV filename
+                temp_df["sensor"] = file.stem
+
+                # Date and hour extracted from timestamp
+                temp_df["date"] = temp_df["ts"].dt.date
+                temp_df["hour"] = temp_df["ts"].dt.hour
+
+                all_data.append(temp_df)
+
+        if not all_data:
+            print(f"No data found for {building_type}")
+            continue
+
+        combined_df = pd.concat(all_data, ignore_index=True)
+
+        # ----------------------------------------------------
+        # LEVEL 1:
+        # Average readings for each sensor, each day, each hour
+        # ----------------------------------------------------
+        sensor_day_hour = (
+            combined_df
+            .groupby(["site", "sensor", "date", "hour"])[column]
+            .mean()
+            .reset_index(name="sensor_day_hour_mean")
+        )
+
+        # ----------------------------------------------------
+        # LEVEL 2:
+        # Average sensor-day-hour values inside each site
+        # This gives one hourly profile per site
+        # ----------------------------------------------------
+        site_hour = (
+            sensor_day_hour
+            .groupby(["site", "hour"])["sensor_day_hour_mean"]
+            .mean()
+            .reset_index(name="site_hour_mean")
+        )
+
+        # ----------------------------------------------------
+        # LEVEL 3:
+        # Average site-hour values inside the building type
+        # This gives one fair building-type hourly profile
+        # ----------------------------------------------------
+        hourly_stats = (
+            site_hour
+            .groupby("hour")["site_hour_mean"]
+            .agg(
+                mean="mean",
+                std="std",
+                count="count"
+            )
+            .reset_index()
+        )
+
+        # 95% confidence interval across sites
+        hourly_stats["ci95"] = (
+            1.96 * hourly_stats["std"] / (hourly_stats["count"] ** 0.5)
+        )
+
+        # If only one site exists for an hour, std and ci95 can become NaN
+        hourly_stats["ci95"] = hourly_stats["ci95"].fillna(0)
+
+        hourly_stats["ci_lower"] = hourly_stats["mean"] - hourly_stats["ci95"]
+        hourly_stats["ci_upper"] = hourly_stats["mean"] + hourly_stats["ci95"]
+
+        # Smooth only for visual presentation
+        hourly_stats["mean_smooth"] = hourly_stats["mean"].rolling(
+            window=3,
+            center=True,
+            min_periods=1
+        ).mean()
+
+        hourly_stats["ci_lower_smooth"] = hourly_stats["ci_lower"].rolling(
+            window=3,
+            center=True,
+            min_periods=1
+        ).mean()
+
+        hourly_stats["ci_upper_smooth"] = hourly_stats["ci_upper"].rolling(
+            window=3,
+            center=True,
+            min_periods=1
+        ).mean()
+
+        plt.plot(
+            hourly_stats["hour"],
+            hourly_stats["mean_smooth"],
+            marker="o",
+            linewidth=2,
+            label=building_type
+        )
+
+        plt.fill_between(
+            hourly_stats["hour"],
+            hourly_stats["ci_lower_smooth"],
+            hourly_stats["ci_upper_smooth"],
+            alpha=0.15
+        )
+
+    for threshold_value, threshold_label in param_config["thresholds"]:
+        plt.axhline(
+            threshold_value,
+            linestyle="--",
+            linewidth=1.3,
+            label=threshold_label
+        )
+
     
+    plt.title(f"Mean Diurnal Profile of {name} by Building Type")
+    plt.xlabel("Hour of day")
+    plt.ylabel(f"{name} concentration ({unit})")
+    plt.xticks(range(0, 24))
+
+
+    plt.grid(True, alpha=0.35)
+    #plt.legend()
+
+    plt.legend(
+    loc="center left",
+    bbox_to_anchor=(1.02, 0.5),
+    borderaxespad=0
+    )
+
+    plt.tight_layout(rect=[0, 0, 0.78, 1])
+    plt.show()
+
+    plt.tight_layout()
+    plt.show()
+'''
+
+
+
+def plot_diurnal_profile_by_building_type(processed_path, param_config):
+    """
+    This function plots separate mean diurnal profiles for each building type.
+
+    Important:
+    - It does NOT mix all building types into one average.
+    - It creates one separate figure per building type.
+    - It calculates hourly mean concentration with a 95% confidence interval.
+    """
+
+    # ----------------------------------------------------
+    # Define which sites belong to each building type
+    # ----------------------------------------------------
+    BUILDING_GROUPS = {
+        "Apartment": ["A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"],
+
+        "Household": [
+            "H1", "H2", "H3", "H4", "H5", "H6", "H7", "H8",
+            "H9", "H10", "H11", "H12", "H13"
+        ],
+
+        "Classroom": ["C1", "C2"],
+
+        "Food Canteen": ["F1", "F2"],
+
+        "Research Lab": ["R1", "R2", "R3", "R4", "R5"]
+    }
+
+    # ----------------------------------------------------
+    # Read parameter information from config
+    # Example:
+    # name = CO2
+    # column = CO2 column name in CSV
+    # unit = ppm
+    # ----------------------------------------------------
+    name = param_config["name"]
+    column = param_config["column"]
+    unit = param_config["unit"]
+    valid_column = param_config.get("valid_column")
+
+    # ----------------------------------------------------
+    # Loop through each building type separately
+    # This creates separate plots for Apartment, Household,
+    # Classroom, Food Canteen, and Research Lab
+    # ----------------------------------------------------
+    for building_type, sites in BUILDING_GROUPS.items():
+
+        all_data = []
+
+        # ----------------------------------------------------
+        # Loop through all sites belonging to the current building type
+        # Example: Research Lab = R1, R2, R3, R4, R5
+        # ----------------------------------------------------
+        for site in sites:
+            site_path = processed_path / site
+
+            # Skip site if folder does not exist
+            if not site_path.exists():
+                continue
+
+            # Read all CSV files inside all date folders of this site
+            # Example: R1/2023_05_28/51_Desk1.csv
+            all_files = sorted(site_path.glob("*/*.csv"))
+
+            for file in all_files:
+                temp_df = pd.read_csv(file, low_memory=False)
+
+                # Skip file if selected parameter column does not exist
+                if column not in temp_df.columns:
+                    continue
+
+                # Skip file if timestamp column does not exist
+                if "ts" not in temp_df.columns:
+                    continue
+
+                # Convert timestamp column to datetime format
+                temp_df["ts"] = pd.to_datetime(temp_df["ts"], errors="coerce")
+
+                # Remove rows with invalid timestamps
+                temp_df = temp_df.dropna(subset=["ts"])
+
+                # Apply valid-data filtering if a valid column exists
+                # Example: Valid_CO2 == 1 for CO2
+                if valid_column and valid_column in temp_df.columns:
+                    temp_df = temp_df[temp_df[valid_column] == 1]
+
+
+                # Remove physically unrealistic CO2 values
+                # CO2 = 0 or very low values are treated as invalid sensor/dropout readings
+                if name == "CO2":
+                    temp_df.loc[temp_df[column] < 350, column] = pd.NA
+
+                # Keep only timestamp and selected parameter column
+                temp_df = temp_df[["ts", column]].dropna()
+
+
+                # Skip empty files after filtering
+                if temp_df.empty:
+                    continue
+
+                # Add metadata columns for grouping
+                temp_df["site"] = site
+                temp_df["sensor"] = file.stem
+                temp_df["date"] = temp_df["ts"].dt.date
+                temp_df["hour"] = temp_df["ts"].dt.hour
+
+                all_data.append(temp_df)
+
+        # If no data found for this building type, skip it
+        if not all_data:
+            print(f"No data found for {building_type}")
+            continue
+
+        # Combine all available data for this building type
+        combined_df = pd.concat(all_data, ignore_index=True)
+
+        # ----------------------------------------------------
+        # LEVEL 1:
+        # Average readings for each sensor, each day, each hour.
+        #
+        # Purpose:
+        # This prevents raw second-level/minute-level readings
+        # from dominating the result.
+        # ----------------------------------------------------
+        sensor_day_hour = (
+            combined_df
+            .groupby(["site", "sensor", "date", "hour"])[column]
+            .mean()
+            .reset_index(name="sensor_day_hour_mean")
+        )
+
+        # ----------------------------------------------------
+        # LEVEL 2:
+        # Average sensor-day-hour values inside each site.
+        #
+        # Purpose:
+        # This creates one hourly profile per site.
+        # ----------------------------------------------------
+        site_hour = (
+            sensor_day_hour
+            .groupby(["site", "hour"])["sensor_day_hour_mean"]
+            .mean()
+            .reset_index(name="site_hour_mean")
+        )
+
+        # ----------------------------------------------------
+        # LEVEL 3:
+        # Average site-hour profiles within the building type.
+        #
+        # Purpose:
+        # This gives a fair building-type profile instead of
+        # allowing sites with more sensors/days to dominate.
+        # ----------------------------------------------------
+        hourly_stats = (
+            site_hour
+            .groupby("hour")["site_hour_mean"]
+            .agg(
+                mean="mean",
+                std="std",
+                count="count"
+            )
+            .reset_index()
+        )
+
+        # ----------------------------------------------------
+        # Calculate 95% confidence interval across sites
+        #
+        # CI = 1.96 * standard deviation / sqrt(number of sites)
+        # ----------------------------------------------------
+        hourly_stats["ci95"] = (
+            1.96 * hourly_stats["std"] / (hourly_stats["count"] ** 0.5)
+        )
+
+        # If only one site exists, std can be NaN, so replace it with 0
+        hourly_stats["ci95"] = hourly_stats["ci95"].fillna(0)
+
+        # Lower and upper confidence interval bounds
+        hourly_stats["ci_lower"] = hourly_stats["mean"] - hourly_stats["ci95"]
+        hourly_stats["ci_upper"] = hourly_stats["mean"] + hourly_stats["ci95"]
+
+        # ----------------------------------------------------
+        # Create a separate figure for this building type
+        # ----------------------------------------------------
+        #plt.figure(figsize=(9, 4.5))
+        plt.figure(figsize=(14, 6))
+
+        # Plot mean hourly diurnal profile
+        plt.plot(
+            hourly_stats["hour"],
+            hourly_stats["mean"],
+            marker="o",
+            linewidth=2,
+            label=f"Mean {name}"
+        )
+
+        # Plot 95% confidence interval as shaded area
+        plt.fill_between(
+            hourly_stats["hour"],
+            hourly_stats["ci_lower"],
+            hourly_stats["ci_upper"],
+            alpha=0.2,
+            label="95% confidence interval"
+        )
+
+        # Add IEQ threshold lines if available in parameter config
+        for threshold_value, threshold_label in param_config["thresholds"]:
+            plt.axhline(
+                threshold_value,
+                linestyle="--",
+                linewidth=1.3,
+                label=threshold_label
+            )
+
+        # Plot labels and styling
+        plt.title(f"Mean Diurnal Profile of {name} - {building_type}")
+        plt.xlabel("Hour of day")
+        plt.ylabel(f"{name} concentration ({unit})")
+        plt.xticks(range(0, 24))
+        plt.grid(True, alpha=0.35)
+        plt.legend(
+        loc="upper left",
+        bbox_to_anchor=(1.02, 1),
+        borderaxespad=0
+        )
+        plt.tight_layout(rect=[0, 0, 0.80, 1])
+        plt.show()
+       
+
 
 # PSD (Power Spectral Density)
 def plot_psd(processed_path, site, sensor_choice, param_config):
