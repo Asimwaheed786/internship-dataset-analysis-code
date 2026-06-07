@@ -1062,6 +1062,7 @@ def plot_stl_decomposition(processed_path, site, sensor_choice, param_config):
     print("Total days:", ts_df.index.normalize().nunique())
 
 
+'''
 def plot_acf_analysis(processed_path, site, sensor_choice, param_config, max_lags=72):
     name = param_config["name"]
     column = param_config["column"]
@@ -1134,12 +1135,171 @@ def plot_acf_analysis(processed_path, site, sensor_choice, param_config, max_lag
     plt.tight_layout()
     plt.show()
 
+    
     print(f"\nACF result for {name}:")
     print(f"Data used: {hourly_df.index.min()} to {hourly_df.index.max()}")
     print(f"Number of hourly samples: {len(values)}")
     print(f"Significance threshold: ±{significance_threshold:.3f}")
+    print("Note: Data was resampled hourly; short gaps up to 3 hours were interpolated.")
 
     if below_threshold_lag is not None:
         print(f"Autocorrelation first drops below threshold at lag: {below_threshold_lag} hours")
     else:
         print(f"Autocorrelation remains significant up to {max_lags} hours")
+    
+    daily_lags = [24, 48, 72]
+
+    print("\nDaily-lag autocorrelation check:")
+    for lag in daily_lags:
+        if lag < len(acf_values):
+            status = "significant" if abs(acf_values[lag]) >= significance_threshold else "not significant"
+            print(f"Lag {lag} hours: ACF = {acf_values[lag]:.3f} ({status})")
+'''
+
+
+def plot_acf_analysis(processed_path, site, sensor_choice, param_config, max_lags=72):
+    """
+    Compute and plot the Autocorrelation Function (ACF) for one selected sensor and one variable.
+
+    Purpose:
+    - ACF checks how strongly the current value of a variable is related to its past values.
+    - max_lags=72 means we check up to 72 hours = 3 days, because data is resampled hourly.
+    - This helps decide how many past hours may be useful as input for predictive models.
+    """
+
+    # Extract variable information from parameter configuration
+    name = param_config["name"]              # Display name, e.g., CO2, PM2.5, Temperature
+    column = param_config["column"]          # Actual column name in the CSV file
+    valid_column = param_config.get("valid_column")  # Optional validity flag column, if available
+
+    # Build path for the selected site, e.g., Processed/R1
+    site_path = processed_path / site
+
+    # Find all CSV files for the selected sensor across all date folders inside the site
+    # Example: R1/*/51_Desk1.csv
+    all_sensor_files = sorted(site_path.glob(f"*/*{sensor_choice}"))
+
+    # This list will store cleaned data from all matching files
+    all_data = []
+
+    # Read each daily sensor file
+    for file in all_sensor_files:
+        temp_df = pd.read_csv(file, low_memory=False)
+
+        # Skip this file if the selected variable is not present
+        if column not in temp_df.columns:
+            continue
+
+        # Convert timestamp column to datetime format
+        # Invalid timestamps are converted to NaT and then removed
+        temp_df["ts"] = pd.to_datetime(temp_df["ts"], errors="coerce")
+        temp_df = temp_df.dropna(subset=["ts"])
+
+        # If a validity flag column exists, keep only valid sensor readings
+        # Example: if valid_column == "CO2_valid", keep rows where CO2_valid == 1
+        if valid_column and valid_column in temp_df.columns:
+            temp_df = temp_df[temp_df[valid_column] == 1]
+
+        # Keep only timestamp and selected variable
+        # Remove missing values before combining files
+        temp_df = temp_df[["ts", column]].dropna()
+
+        # Add cleaned data from this file to the list
+        all_data.append(temp_df)
+
+    # Stop if no valid data was found for this variable/sensor
+    if not all_data:
+        print(f"No valid data found for ACF analysis of {name}.")
+        return
+
+    # Combine all daily files into one continuous dataframe and sort by timestamp
+    combined_df = pd.concat(all_data, ignore_index=True).sort_values("ts")
+
+    # Resample data to hourly mean
+    # Reason:
+    # - Original data is 1-minute resolution.
+    # - ACF up to 72 lags becomes easier to interpret as 72 hours = 3 days.
+    # - Short missing gaps up to 3 hours are interpolated.
+    hourly_df = (
+        combined_df
+        .set_index("ts")[[column]]
+        .resample("1h")
+        .mean()
+        .interpolate(limit=3)
+        .dropna()
+    )
+
+    # Convert the hourly series into a NumPy array for ACF calculation
+    values = hourly_df[column].values
+
+    # ACF needs enough data points.
+    # We need at least more than 72 hourly values to calculate 72 lags.
+    if len(values) < max_lags + 2:
+        print("Not enough hourly data for ACF analysis.")
+        return
+
+    # Compute ACF up to max_lags.
+    # Lag 0 is always 1 because the signal is perfectly correlated with itself.
+    acf_values = acf(values, nlags=max_lags, fft=True)
+
+    # Approximate 95% significance threshold
+    # If ACF is outside ±threshold, it is considered statistically significant.
+    significance_threshold = 1.96 / (len(values) ** 0.5)
+
+    # Find the first lag where autocorrelation becomes non-significant
+    # This tells us how long the variable remains strongly related to its past values.
+    below_threshold_lag = None
+    for lag in range(1, len(acf_values)):
+        if abs(acf_values[lag]) < significance_threshold:
+            below_threshold_lag = lag
+            break
+
+    # Create lag values for x-axis
+    # Since data is hourly, lag 1 = 1 hour, lag 24 = 24 hours, lag 72 = 3 days
+    lags = range(len(acf_values))
+
+    # Plot ACF values
+    plt.figure(figsize=(10, 5))
+    plt.stem(lags, acf_values)
+
+    # Add positive and negative significance threshold lines
+    plt.axhline(significance_threshold, linestyle="--", label="Significance threshold")
+    plt.axhline(-significance_threshold, linestyle="--")
+
+    # Add zero line for reference
+    plt.axhline(0, linewidth=1)
+
+    # Add title and axis labels
+    plt.title(f"ACF of {name}\nSite {site} | Sensor {sensor_choice}")
+    plt.xlabel("Lag (hours)")
+    plt.ylabel("Autocorrelation")
+
+    # Add grid and legend
+    plt.grid(True, alpha=0.3)
+    plt.legend()
+    plt.tight_layout()
+    plt.show()
+
+    # Print summary results
+    print(f"\nACF result for {name}:")
+    print(f"Data used: {hourly_df.index.min()} to {hourly_df.index.max()}")
+    print(f"Number of hourly samples: {len(values)}")
+    print(f"Significance threshold: ±{significance_threshold:.3f}")
+    print("Note: Data was resampled hourly; short gaps up to 3 hours were interpolated.")
+
+    # Report first lag where ACF drops below significance threshold
+    # This is useful for selecting model input window size.
+    if below_threshold_lag is not None:
+        print(f"Autocorrelation first drops below threshold at lag: {below_threshold_lag} hours")
+    else:
+        print(f"Autocorrelation remains significant up to {max_lags} hours")
+
+    # Check daily repeating memory at 24, 48, and 72 hours
+    # These lags help identify whether there is daily periodic behaviour.
+    daily_lags = [24, 48, 72]
+
+    print("\nDaily-lag autocorrelation check:")
+    for lag in daily_lags:
+        if lag < len(acf_values):
+            status = "significant" if abs(acf_values[lag]) >= significance_threshold else "not significant"
+            print(f"Lag {lag} hours: ACF = {acf_values[lag]:.3f} ({status})")
